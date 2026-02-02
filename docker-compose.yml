@@ -1,0 +1,485 @@
+# =============================================================================
+# DOCKER COMPOSE CONFIGURATION
+# =============================================================================
+#
+# WHAT IS DOCKER COMPOSE?
+# -----------------------
+# Docker Compose is a tool for defining and running multi-container applications.
+# Instead of running multiple 'docker run' commands, you define everything in
+# one YAML file and start it all with: docker-compose up
+#
+# WHY USE DOCKER COMPOSE?
+# -----------------------
+# 1. Define multiple services in one file
+# 2. Create isolated networks automatically
+# 3. Manage dependencies between services
+# 4. Easy to share and version control
+# 5. One command to start/stop everything
+#
+# COMMON COMMANDS:
+# ----------------
+#   docker-compose up           # Start all services (foreground)
+#   docker-compose up -d        # Start all services (background/detached)
+#   docker-compose up --build   # Rebuild images and start
+#   docker-compose down         # Stop and remove containers
+#   docker-compose logs         # View logs from all services
+#   docker-compose logs api     # View logs from specific service
+#   docker-compose ps           # List running containers
+#   docker-compose exec api sh  # Open shell in running container
+#
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# SERVICES DEFINITION
+# -----------------------------------------------------------------------------
+# Each service becomes a container. Services can communicate using their names
+# as hostnames (e.g., the 'api' service can reach Redis at hostname 'redis').
+# -----------------------------------------------------------------------------
+services:
+
+  # ===========================================================================
+  # API SERVICE (FastAPI Application)
+  # ===========================================================================
+  api:
+    # -------------------------------------------------------------------------
+    # BUILD CONFIGURATION
+    # -------------------------------------------------------------------------
+    # build: Tells Docker Compose to build an image from a Dockerfile
+    #   - "." means use the Dockerfile in the current directory
+    #   - You can also specify: build: ./path/to/dockerfile/directory
+    # -------------------------------------------------------------------------
+    build: .
+
+    # -------------------------------------------------------------------------
+    # PORT MAPPING
+    # -------------------------------------------------------------------------
+    # ports: Maps container ports to host ports
+    # Format: "HOST_PORT:CONTAINER_PORT"
+    #
+    # "8000:8000" means:
+    #   - Container listens on port 8000 (inside Docker)
+    #   - Host machine exposes port 8000 (your browser accesses this)
+    #   - localhost:8000 on your machine -> container:8000
+    # -------------------------------------------------------------------------
+    ports:
+      - "8000:8000"
+
+    # -------------------------------------------------------------------------
+    # ENVIRONMENT VARIABLES
+    # -------------------------------------------------------------------------
+    # environment: Sets environment variables inside the container
+    #
+    # These override any defaults in your Python code.
+    # Notice we use 'redis' and 'elasticsearch' as hostnames - these are the
+    # service names defined below, and Docker creates DNS entries for them.
+    # -------------------------------------------------------------------------
+    environment:
+      - REDIS_HOST=redis # Hostname of Redis service
+      - REDIS_PORT=6379 # Redis port
+      - ELASTICSEARCH_HOST=elasticsearch # Hostname of ES service
+      - ELASTICSEARCH_PORT=9200 # Elasticsearch port
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:9092 # Kafka broker address
+
+    # -------------------------------------------------------------------------
+    # SERVICE DEPENDENCIES
+    # -------------------------------------------------------------------------
+    # depends_on: Controls startup order and health requirements
+    #
+    # Basic form (just waits for container to start):
+    #   depends_on:
+    #     - redis
+    #     - elasticsearch
+    #
+    # Advanced form (waits for health check to pass):
+    #   depends_on:
+    #     redis:
+    #       condition: service_healthy
+    #
+    # condition options:
+    #   - service_started: Just wait for container to start (default)
+    #   - service_healthy: Wait for healthcheck to pass
+    #   - service_completed_successfully: Wait for container to exit with 0
+    # -------------------------------------------------------------------------
+    depends_on:
+      redis:
+        condition: service_healthy # Wait for Redis to be ready
+      elasticsearch:
+        condition: service_healthy # Wait for ES to be ready
+      kafka:
+        condition: service_healthy # Wait for Kafka to be ready
+
+    # -------------------------------------------------------------------------
+    # VOLUME MOUNTS
+    # -------------------------------------------------------------------------
+    # volumes: Mounts directories from host into the container
+    # Format: "HOST_PATH:CONTAINER_PATH"
+    #
+    # "./app:/code/app" means:
+    #   - The ./app folder on your machine
+    #   - Is mounted at /code/app in the container
+    #   - Changes on your machine instantly appear in the container
+    #
+    # WHY USE VOLUMES FOR DEVELOPMENT?
+    #   - Edit code on your machine, changes reflect immediately
+    #   - No need to rebuild the image for code changes
+    #   - Combined with uvicorn's --reload flag, enables hot reloading
+    #
+    # NOTE: For production, you typically DON'T use volumes
+    #       (code is baked into the image instead)
+    # -------------------------------------------------------------------------
+    volumes:
+      - ./app:/code/app
+
+    # -------------------------------------------------------------------------
+    # COMMAND OVERRIDE
+    # -------------------------------------------------------------------------
+    # command: Overrides the default CMD from Dockerfile
+    #
+    # We add --reload to enable auto-reloading when code changes.
+    # This is perfect for development!
+    # -------------------------------------------------------------------------
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+  # ===========================================================================
+  # REDIS SERVICE
+  # ===========================================================================
+  # Redis: In-memory data store used for caching, sessions, and more
+  # ===========================================================================
+  redis:
+    # -------------------------------------------------------------------------
+    # IMAGE
+    # -------------------------------------------------------------------------
+    # image: Use a pre-built image from Docker Hub (no build needed)
+    #
+    # redis:7-alpine breakdown:
+    #   - redis: Official Redis image
+    #   - 7: Redis version 7.x
+    #   - alpine: Minimal Linux base image (~5MB vs ~100MB for Debian)
+    # -------------------------------------------------------------------------
+    image: redis:7-alpine
+
+    # -------------------------------------------------------------------------
+    # PORT MAPPING
+    # -------------------------------------------------------------------------
+    # Exposes Redis port to your host machine
+    # Useful for connecting with Redis CLI or GUI tools from your machine:
+    #   redis-cli -h localhost -p 6379
+    # -------------------------------------------------------------------------
+    ports:
+      - "6379:6379"
+
+    # -------------------------------------------------------------------------
+    # HEALTH CHECK
+    # -------------------------------------------------------------------------
+    # healthcheck: Defines how Docker checks if the service is healthy
+    #
+    # This is used by depends_on with condition: service_healthy
+    # Docker periodically runs this check and marks the container as:
+    #   - healthy: Check passed
+    #   - unhealthy: Check failed
+    #   - starting: Still waiting for first successful check
+    #
+    # Options:
+    #   - test: Command to run (exit 0 = healthy, exit 1 = unhealthy)
+    #   - interval: Time between checks
+    #   - timeout: Max time to wait for check to complete
+    #   - retries: Number of consecutive failures before marking unhealthy
+    #   - start_period: Grace period before starting health checks
+    # -------------------------------------------------------------------------
+    healthcheck:
+      # redis-cli ping returns "PONG" if Redis is ready
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 5s # Check every 5 seconds
+      timeout: 3s # Give up after 3 seconds
+      retries: 5 # Mark unhealthy after 5 failures
+
+  # ===========================================================================
+  # ELASTICSEARCH SERVICE
+  # ===========================================================================
+  # Elasticsearch: Search and analytics engine
+  # ===========================================================================
+  elasticsearch:
+    # -------------------------------------------------------------------------
+    # IMAGE
+    # -------------------------------------------------------------------------
+    # Official Elasticsearch image from Elastic's container registry
+    # Always use images from docker.elastic.co for Elasticsearch
+    # -------------------------------------------------------------------------
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.12.0
+
+    # -------------------------------------------------------------------------
+    # ENVIRONMENT VARIABLES
+    # -------------------------------------------------------------------------
+    # These configure Elasticsearch behavior
+    # -------------------------------------------------------------------------
+    environment:
+      # discovery.type=single-node: Run as a single node (no cluster)
+      # Required for local development. In production, you'd have multiple
+      # nodes forming a cluster for high availability and scalability.
+      - discovery.type=single-node
+
+      # xpack.security.enabled=false: Disable authentication
+      # Makes development easier. In production, ALWAYS enable security!
+      # With security enabled, you'd need to configure users and certificates.
+      - xpack.security.enabled=false
+
+      # ES_JAVA_OPTS: JVM memory settings
+      # -Xms512m: Initial heap size (512 MB)
+      # -Xmx512m: Maximum heap size (512 MB)
+      # Setting both equal prevents heap resizing (more predictable performance)
+      # Adjust based on available memory. Production might use 4GB-32GB.
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+
+    # -------------------------------------------------------------------------
+    # PORT MAPPING
+    # -------------------------------------------------------------------------
+    # 9200: HTTP API port (for REST API calls)
+    # 9300: Transport port (for node-to-node communication, not needed here)
+    # -------------------------------------------------------------------------
+    ports:
+      - "9200:9200"
+
+    # -------------------------------------------------------------------------
+    # HEALTH CHECK
+    # -------------------------------------------------------------------------
+    # Elasticsearch takes longer to start than Redis, so we use:
+    #   - Longer interval (10s vs 5s)
+    #   - More retries (10 vs 5)
+    #
+    # The check calls ES's cluster health endpoint:
+    #   curl -f http://localhost:9200/_cluster/health
+    #   - Returns 200 if cluster is operational
+    #   - -f flag makes curl return error on HTTP errors
+    # -------------------------------------------------------------------------
+    healthcheck:
+      test: [ "CMD-SHELL", "curl -f http://localhost:9200/_cluster/health || exit 1" ]
+      interval: 10s # Check every 10 seconds
+      timeout: 5s # Give up after 5 seconds
+      retries: 10 # Mark unhealthy after 10 failures (ES is slow to start)
+
+  # ===========================================================================
+  # ZOOKEEPER SERVICE
+  # ===========================================================================
+  # Zookeeper: Distributed coordination service required by Kafka
+  #
+  # WHAT IS ZOOKEEPER?
+  # ------------------
+  # Zookeeper is used by Kafka to:
+  # - Manage broker metadata (which brokers are alive)
+  # - Elect a controller (the broker that manages partitions)
+  # - Store topic configuration
+  # - Track consumer group offsets (in older Kafka versions)
+  #
+  # NOTE: Kafka is moving away from Zookeeper (KRaft mode), but for now
+  # most production setups still use Zookeeper.
+  # ===========================================================================
+  zookeeper:
+    # -------------------------------------------------------------------------
+    # IMAGE
+    # -------------------------------------------------------------------------
+    # Confluent's Zookeeper image - well-maintained and compatible with Kafka
+    # -------------------------------------------------------------------------
+    image: confluentinc/cp-zookeeper:7.5.0
+
+    # -------------------------------------------------------------------------
+    # ENVIRONMENT VARIABLES
+    # -------------------------------------------------------------------------
+    environment:
+      # ZOOKEEPER_CLIENT_PORT: Port for client connections (default 2181)
+      ZOOKEEPER_CLIENT_PORT: 2181
+      # ZOOKEEPER_TICK_TIME: Base time unit in milliseconds
+      # Used for heartbeats and session timeouts
+      ZOOKEEPER_TICK_TIME: 2000
+
+    # -------------------------------------------------------------------------
+    # PORT MAPPING
+    # -------------------------------------------------------------------------
+    # 2181: Client port for Kafka to connect
+    # -------------------------------------------------------------------------
+    ports:
+      - "2181:2181"
+
+    # -------------------------------------------------------------------------
+    # HEALTH CHECK
+    # -------------------------------------------------------------------------
+    healthcheck:
+      # ruok (are you ok?) is a Zookeeper admin command that returns "imok"
+      test: [ "CMD", "nc", "-z", "localhost", "2181" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ===========================================================================
+  # KAFKA SERVICE
+  # ===========================================================================
+  # Kafka: Distributed event streaming platform
+  #
+  # WHAT IS KAFKA?
+  # --------------
+  # Kafka is used for:
+  # - Building real-time data pipelines
+  # - Event-driven microservices architecture
+  # - Log aggregation from multiple services
+  # - Stream processing (with Kafka Streams or other tools)
+  #
+  # KEY CONCEPTS:
+  # - Broker: A Kafka server that stores and serves messages
+  # - Topic: A named channel where messages are published
+  # - Partition: Topics are split into partitions for parallelism
+  # - Producer: Sends messages to topics
+  # - Consumer: Reads messages from topics
+  # - Consumer Group: Consumers that share the work of reading a topic
+  # ===========================================================================
+  kafka:
+    # -------------------------------------------------------------------------
+    # IMAGE
+    # -------------------------------------------------------------------------
+    # Confluent's Kafka image - includes Kafka and useful tools
+    # -------------------------------------------------------------------------
+    image: confluentinc/cp-kafka:7.5.0
+
+    # -------------------------------------------------------------------------
+    # DEPENDENCIES
+    # -------------------------------------------------------------------------
+    # Kafka needs Zookeeper to be running first
+    # -------------------------------------------------------------------------
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+
+    # -------------------------------------------------------------------------
+    # PORT MAPPING
+    # -------------------------------------------------------------------------
+    # 9092: Main Kafka broker port for client connections
+    # -------------------------------------------------------------------------
+    ports:
+      - "9092:9092"
+
+    # -------------------------------------------------------------------------
+    # ENVIRONMENT VARIABLES
+    # -------------------------------------------------------------------------
+    # Kafka configuration is done via environment variables
+    # -------------------------------------------------------------------------
+    environment:
+      # KAFKA_BROKER_ID: Unique identifier for this broker in the cluster
+      # In a multi-broker setup, each broker needs a unique ID
+      KAFKA_BROKER_ID: 1
+
+      # KAFKA_ZOOKEEPER_CONNECT: Address of Zookeeper for coordination
+      # Format: host:port (can be comma-separated for multiple Zookeeper nodes)
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+
+      # KAFKA_ADVERTISED_LISTENERS: How clients should connect to this broker
+      # This is what Kafka tells clients to use when connecting
+      #
+      # We define two listeners:
+      # - PLAINTEXT://kafka:9092: For connections from inside Docker network
+      #   Other containers use the service name 'kafka' as hostname
+      # - PLAINTEXT_HOST://localhost:29092: For connections from host machine
+      #   Your local apps use 'localhost' to connect
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:29092
+
+      # KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: Map listener names to protocols
+      # PLAINTEXT means no encryption (fine for development)
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+
+      # KAFKA_INTER_BROKER_LISTENER_NAME: Which listener brokers use to talk
+      # to each other (only matters in multi-broker setups)
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+
+      # KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: Replication for internal topics
+      # Set to 1 for single-broker setup (no replication possible)
+      # In production with multiple brokers, use 3 for fault tolerance
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+
+      # KAFKA_AUTO_CREATE_TOPICS_ENABLE: Automatically create topics
+      # When a producer sends to a non-existent topic, Kafka creates it
+      # Convenient for development, but in production you might disable this
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+
+    # -------------------------------------------------------------------------
+    # HEALTH CHECK
+    # -------------------------------------------------------------------------
+    # Check if Kafka is ready by listing topics (requires broker to be up)
+    # -------------------------------------------------------------------------
+    healthcheck:
+      test: [ "CMD", "kafka-topics", "--bootstrap-server", "localhost:9092", "--list" ]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 30s # Give Kafka time to start before checking
+
+  # ===========================================================================
+  # AKHQ SERVICE (Kafka GUI)
+  # ===========================================================================
+  # AKHQ: A feature-rich console for Apache Kafka
+  # ===========================================================================
+  akhq:
+    # -------------------------------------------------------------------------
+    # IMAGE
+    # -------------------------------------------------------------------------
+    image: tchiotludo/akhq:latest
+
+    # -------------------------------------------------------------------------
+    # ENVIRONMENT VARIABLES
+    # -------------------------------------------------------------------------
+    environment:
+      AKHQ_CONFIGURATION: |
+        akhq:
+          connections:
+            docker-kafka-server:
+              properties:
+                bootstrap.servers: "kafka:9092"
+
+    # -------------------------------------------------------------------------
+    # HOSTNAME
+    # -------------------------------------------------------------------------
+    # Set explicit hostname to avoid Java resolution issues
+    hostname: akhq
+
+    # -------------------------------------------------------------------------
+    # PORT MAPPING
+    # -------------------------------------------------------------------------
+    # 8080: Web UI port
+    # -------------------------------------------------------------------------
+    ports:
+      - "8080:8080"
+
+    # -------------------------------------------------------------------------
+    # DEPENDENCIES
+    # -------------------------------------------------------------------------
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+    # -------------------------------------------------------------------------
+    # NETWORK LINKS
+    # -------------------------------------------------------------------------
+    links:
+      - kafka
+
+  # ===========================================================================
+  # KIBANA SERVICE (Elasticsearch UI)
+  # ===========================================================================
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.12.0
+    ports:
+      - "5601:5601"
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+
+  # ===========================================================================
+  # REDIS COMMANDER SERVICE (Redis UI)
+  # ===========================================================================
+  redis-commander:
+    image: rediscommander/redis-commander:latest
+    ports:
+      - "8081:8081"
+    environment:
+      - REDIS_HOSTS=local:redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
